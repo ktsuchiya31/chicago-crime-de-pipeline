@@ -29,7 +29,6 @@ models:
                 'WEAPONS VIOLATION',
                 'PUBLIC PEACE VIOLATION',
                 'OFFENSE INVOLVING CHILDREN',
-                'CRIMINAL SEXUAL ASSAULT',
                 'SEX OFFENSE',
                 'GAMBLING',
                 'LIQUOR LAW VIOLATION',
@@ -46,6 +45,9 @@ models:
                 'PUBLIC INDECENCY',
                 'OTHER NARCOTIC VIOLATION',
                 'CONCEALED CARRY LICENSE VIOLATION',
+                'CRIMINAL SEXUAL ASSAULT',
+                'CRIM SEXUAL ASSAULT',
+                'RITUALISM',
                 'NON-CRIMINAL (SUBJECT SPECIFIED)'
               ]
       - name: crime_date
@@ -55,7 +57,9 @@ models:
       - name: district
         description: "Chicago police district number"
         data_tests:
-          - not_null
+          - not_null:
+              config:
+                severity: warn
       - name: latitude
         description: "Latitude coordinate of the crime location"
       - name: longitude

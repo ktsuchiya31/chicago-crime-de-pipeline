@@ -38,8 +38,19 @@ def clean_crimes(df: pd.DataFrame) -> pd.DataFrame:
     df['year'] = pd.to_numeric(df['year'], errors='coerce')
     df['date'] = pd.to_datetime(df['date'], errors='coerce')
     df = df.drop_duplicates(subset=['id'])
+
+    # enforce fixed column order
+    columns = [
+        'id', 'case_number', 'date', 'block', 'iucr', 'primary_type',
+        'description', 'location_description', 'arrest', 'domestic',
+        'beat', 'district', 'ward', 'community_area', 'fbi_code',
+        'x_coordinate', 'y_coordinate', 'year', 'updated_on',
+        'latitude', 'longitude'
+    ]
+    df = df.reindex(columns=columns)
     logger.info(f"Cleaned data shape: {df.shape}")
     return df
+
 
 def upload_to_s3(df: pd.DataFrame, bucket: str, key: str) -> None:
     logger.info(f"Uploading to s3://{bucket}/{key}")
@@ -60,15 +71,19 @@ def upload_to_s3(df: pd.DataFrame, bucket: str, key: str) -> None:
 
 def run():
     bucket = os.getenv('S3_BUCKET', 'chicago-crime-de-koutsuchiya')
+    total_rows = 0
     
-    for year in [2025, 2026]:
+    for year in range(2001, 2027):
         df = fetch_crimes(year=year)
         df = clean_crimes(df)
         key = f"raw/crimes_{year}.csv"
         upload_to_s3(df, bucket, key)
+        total_rows += len(df)
         logger.info(f"Pipeline complete — {len(df)} rows uploaded to {key}")
     
-    return {"row_count": len(df), "columns": list(df.columns)}
+    return {"row_count": total_rows, "columns": list(df.columns)}
 
 if __name__ == "__main__":
     run()
+
+    
