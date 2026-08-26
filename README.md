@@ -34,8 +34,8 @@ An end-to-end data engineering project that ingests, transforms, and visualizes 
 ## Dataset
 
 - Source: [Chicago Data Portal](https://data.cityofchicago.org/resource/ijzp-q8t2.json)
-- 200,000 rows, 22 columns
-- Date range: 2025-2026
+- 2,600,000+ rows, 22 columns
+- Date range: 2001-2026
 - Top crime types: Theft, Battery, Criminal Damage, Assault, Motor Vehicle Theft
 - Top districts: 12, 8, 2, 6, 1
 
