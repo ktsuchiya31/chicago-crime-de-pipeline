@@ -8,7 +8,7 @@ An end-to-end batch data engineering project: Chicago crime records are pulled f
 flowchart LR
     API["Chicago Data Portal API"] --> ING["Python ingestion<br/>pandas + boto3"]
     subgraph AF["Airflow DAG: ingest_crimes (Astro CLI + Docker)"]
-        ING --> QC["Row count +<br/>required column checks"]
+        ING --> QC["Row count, required column<br/>and null rate checks"]
     end
     ING --> S3[("AWS S3<br/>raw/crimes_YYYY.csv")]
     S3 -->|"COPY (manual)"| RAW[("Redshift Serverless<br/>chicago_raw.crimes")]
@@ -47,7 +47,7 @@ Ingestion and its data quality checks are orchestrated by Airflow. The Redshift 
 ## How it works
 
 1. **Ingest** (`scripts/ingest_crimes.py`): for each year 2001-2026 it queries the [Chicago crimes dataset](https://data.cityofchicago.org/resource/ijzp-q8t2.json) (Socrata API), drops the nested `location` column, fixes the column order, de-duplicates on `id`, and writes `raw/crimes_<year>.csv` to S3.
-2. **Orchestrate** (`dags/ingest_crimes_dag.py`): the `ingest_crimes` DAG (`@daily`, `catchup=False`) runs the ingestion, then two parallel checks: row count is at least 1,000, and the required columns (`id`, `date`, `primary_type`, `district`, `latitude`, `longitude`) are present. A failed check fails the run.
+2. **Orchestrate** (`dags/ingest_crimes_dag.py`): the `ingest_crimes` DAG (`@daily`, `catchup=False`) runs the ingestion, then three parallel checks: row count is at least 1,000, the required columns (`id`, `date`, `primary_type`, `district`, `latitude`, `longitude`) are present, and null rates stay under their limits (0.1% for `id`, `date` and `primary_type`; 1% for `district`). A failed check fails the run.
 3. **Load** (`sql/02_copy_from_s3.sql`): a Redshift `COPY` loads every file under `raw/` into `chicago_raw.crimes`. The raw table is all `VARCHAR` on purpose: older years contain values like `-` in numeric fields that make typed `COPY` fail, so casting is done in dbt.
 4. **Transform** (`dbt/chicago_crime`): `stg_crime_reports` casts types, renames `date` to `crime_date`, and de-duplicates on `id`. Two marts aggregate crime count, arrests and arrest rate, by district and year and by crime type and year.
 5. **Test**: dbt tests run in GitHub Actions on every push and pull request to `main`.
@@ -76,6 +76,7 @@ A custom `generate_schema_name` macro makes dbt use the configured schema name a
 |-------|-------|
 | Airflow | Row count >= 1,000 |
 | Airflow | Required columns present |
+| Airflow | Null rate <= 0.1% for `id`, `date`, `primary_type`; <= 1% for `district` |
 | dbt | `id`: `not_null`, `unique` |
 | dbt | `primary_type`: `not_null`, `accepted_values` (34 values, including legacy `CRIM SEXUAL ASSAULT` and `RITUALISM` found in older years) |
 | dbt | `crime_date`: `not_null` |

@@ -72,16 +72,23 @@ def upload_to_s3(df: pd.DataFrame, bucket: str, key: str) -> None:
 def run():
     bucket = os.getenv('S3_BUCKET', 'chicago-crime-de-koutsuchiya')
     total_rows = 0
-    
+    null_counts = {}
+
     for year in range(2001, 2027):
         df = fetch_crimes(year=year)
         df = clean_crimes(df)
         key = f"raw/crimes_{year}.csv"
         upload_to_s3(df, bucket, key)
         total_rows += len(df)
+        for col, n in df.isna().sum().items():
+            null_counts[col] = null_counts.get(col, 0) + int(n)
         logger.info(f"Pipeline complete — {len(df)} rows uploaded to {key}")
     
-    return {"row_count": total_rows, "columns": list(df.columns)}
+    return {
+        "row_count": total_rows,
+        "columns": list(df.columns),
+        "null_counts": null_counts,
+    }
 
 if __name__ == "__main__":
     run()
