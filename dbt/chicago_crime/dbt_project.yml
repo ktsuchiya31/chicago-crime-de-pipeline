@@ -35,3 +35,4 @@ models:
       +schema: chicago_staging
     marts:
       +schema: chicago_marts
+      +materialized: table

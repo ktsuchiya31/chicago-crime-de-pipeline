@@ -1,15 +1,26 @@
-name: dbt CI
+name: dbt CI/CD
 
 on:
   push:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
+
+# Everything here talks to the same warehouse, so run one workflow at a time.
+concurrency:
+  group: redshift
+  cancel-in-progress: false
+
+env:
+  REDSHIFT_HOST: ${{ secrets.REDSHIFT_HOST }}
+  REDSHIFT_USER: ${{ secrets.REDSHIFT_USER }}
+  REDSHIFT_PASSWORD: ${{ secrets.REDSHIFT_PASSWORD }}
 
 jobs:
-  dbt-test:
+  ci:
+    name: CI - test code and build models in throwaway schemas
     runs-on: ubuntu-latest
-
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -18,28 +29,62 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+          cache: pip
 
-      - name: Install dbt
+      - name: Install dependencies
+        run: pip install dbt-redshift pytest
+
+      - name: Unit tests for the load gate
+        run: python -m pytest -q tests/test_load_gate.py
+
+      - name: Create profiles.yml
+        run: |
+          mkdir -p ~/.dbt
+          cp dbt/chicago_crime/profiles.yml.example ~/.dbt/profiles.yml
+
+      # Builds every model into ci_chicago_* schemas (never production) and runs all tests.
+      - name: dbt build (ci target)
+        working-directory: dbt/chicago_crime
+        run: dbt build --target ci
+
+      - name: Drop CI schemas
+        if: always()
+        working-directory: dbt/chicago_crime
+        run: dbt run-operation drop_ci_schemas --target ci
+
+  deploy:
+    name: CD - load through the gate, then publish models
+    needs: ci
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      REDSHIFT_IAM_ROLE_ARN: ${{ secrets.REDSHIFT_IAM_ROLE_ARN }}
+      S3_BUCKET: ${{ secrets.S3_BUCKET }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+
+      - name: Install dependencies
         run: pip install dbt-redshift
 
       - name: Create profiles.yml
         run: |
           mkdir -p ~/.dbt
-          cat <<EOF > ~/.dbt/profiles.yml
-          chicago_crime:
-            target: dev
-            outputs:
-              dev:
-                type: redshift
-                host: ${{ secrets.REDSHIFT_HOST }}
-                port: 5439
-                user: ${{ secrets.REDSHIFT_USER }}
-                password: ${{ secrets.REDSHIFT_PASSWORD }}
-                dbname: dev
-                schema: chicago_staging
-                threads: 4
-          EOF
+          cp dbt/chicago_crime/profiles.yml.example ~/.dbt/profiles.yml
 
-      - name: Run dbt test
+      # Loads S3 into a staging table, validates it, and only then replaces chicago_raw.crimes.
+      # If any check fails this step fails and production data is left untouched.
+      - name: Load raw data through the validation gate
+        run: python scripts/load_to_redshift.py
+
+      # Models are tested in dependency order. A failing staging test skips the marts,
+      # so the tables Power BI reads keep their last good data.
+      - name: dbt build (production)
         working-directory: dbt/chicago_crime
-        run: dbt test
+        run: dbt build --target dev

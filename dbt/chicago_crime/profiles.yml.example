@@ -12,3 +12,13 @@ chicago_crime:
       dbname: dev
       schema: chicago_staging
       threads: 4
+    # Used by CI. generate_schema_name prefixes every schema with ci_ for this target.
+    ci:
+      type: redshift
+      host: "{{ env_var('REDSHIFT_HOST') }}"
+      port: 5439
+      user: "{{ env_var('REDSHIFT_USER') }}"
+      password: "{{ env_var('REDSHIFT_PASSWORD') }}"
+      dbname: dev
+      schema: chicago_staging
+      threads: 4
