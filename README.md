@@ -1,182 +1,143 @@
 # Chicago Crime Data Pipeline
 
-An end-to-end data engineering project that ingests, transforms, and visualizes Chicago crime data using a modern cloud stack.
+An end-to-end batch data engineering project: Chicago crime records are pulled from the city's open data API, landed in S3, orchestrated with Airflow, loaded into Redshift Serverless, modeled with dbt, tested in CI, and served to a Power BI dashboard.
 
 ## Architecture
 
-![dbt Lineage Graph](docs/images/Chicago-crime-Lineage-Graph.png)
+```mermaid
+flowchart LR
+    API["Chicago Data Portal API"] --> ING["Python ingestion<br/>pandas + boto3"]
+    subgraph AF["Airflow DAG: ingest_crimes (Astro CLI + Docker)"]
+        ING --> QC["Row count +<br/>required column checks"]
+    end
+    ING --> S3[("AWS S3<br/>raw/crimes_YYYY.csv")]
+    S3 -->|"COPY (manual)"| RAW[("Redshift Serverless<br/>chicago_raw.crimes")]
+    RAW -->|"dbt run (manual)"| STG["chicago_staging<br/>stg_crime_reports"]
+    STG --> MART["chicago_marts<br/>2 aggregate models"]
+    MART --> PBI["Power BI dashboard"]
+    GHA["GitHub Actions"] -.->|"dbt test on push"| STG
+```
+
+Ingestion and its data quality checks are orchestrated by Airflow. The Redshift `COPY` and the `dbt run` are currently run by hand (see [Limitations](#limitations-and-next-steps)).
 
 ## Dashboard
 
 ![Power BI Dashboard](docs/images/Chicago-Crime-Dashboard.png)
 
+## dbt lineage and docs
+
+![dbt Lineage Graph](docs/images/Chicago-crime-Lineage-Graph.png)
+
+![dbt Catalog](docs/images/Chicago-Crime-Column.png)
+
 ## Stack
 
 | Layer | Tool |
 |-------|------|
-| Orchestration | Apache Airflow (Astro CLI + Docker) |
+| Ingestion | Python (pandas, requests, boto3) |
+| Orchestration | Apache Airflow via Astro CLI + Docker |
 | Storage | AWS S3 |
 | Warehouse | AWS Redshift Serverless |
-| Transformation | dbt Core |
-| Visualization | Power BI |
-| CI/CD | GitHub Actions |
-| Language | Python |
+| Transformation and testing | dbt Core (dbt-redshift) |
+| CI | GitHub Actions |
+| Visualization | Power BI (ODBC connection to Redshift) |
 
-## Pipeline Overview
+## How it works
 
-1. **Ingest** — Python script pulls 100,000+ crime records from the Chicago Data Portal API and lands them in AWS S3
-2. **Orchestrate** — Apache Airflow DAG runs the pipeline daily with automated data quality checks (row count, null checks, schema validation)
-3. **Load** — Raw CSV files copied from S3 into Redshift Serverless via COPY command
-4. **Transform** — dbt Core builds staging and mart models with type casting, deduplication, and aggregations
-5. **Test** — dbt schema tests (not_null, unique, accepted_values) run on every push via GitHub Actions CI
-6. **Visualize** — Power BI dashboard connected live to Redshift showing crime trends by district, type, and year
+1. **Ingest** (`scripts/ingest_crimes.py`): for each year 2001-2026 it queries the [Chicago crimes dataset](https://data.cityofchicago.org/resource/ijzp-q8t2.json) (Socrata API), drops the nested `location` column, fixes the column order, de-duplicates on `id`, and writes `raw/crimes_<year>.csv` to S3.
+2. **Orchestrate** (`dags/ingest_crimes_dag.py`): the `ingest_crimes` DAG (`@daily`, `catchup=False`) runs the ingestion, then two parallel checks: row count is at least 1,000, and the required columns (`id`, `date`, `primary_type`, `district`, `latitude`, `longitude`) are present. A failed check fails the run.
+3. **Load** (`sql/02_copy_from_s3.sql`): a Redshift `COPY` loads every file under `raw/` into `chicago_raw.crimes`. The raw table is all `VARCHAR` on purpose: older years contain values like `-` in numeric fields that make typed `COPY` fail, so casting is done in dbt.
+4. **Transform** (`dbt/chicago_crime`): `stg_crime_reports` casts types, renames `date` to `crime_date`, and de-duplicates on `id`. Two marts aggregate crime count, arrests and arrest rate, by district and year and by crime type and year.
+5. **Test**: dbt tests run in GitHub Actions on every push and pull request to `main`.
+6. **Serve**: Power BI reads the `chicago_marts` tables over ODBC.
 
 ## Dataset
 
-- Source: [Chicago Data Portal](https://data.cityofchicago.org/resource/ijzp-q8t2.json)
-- 2,600,000+ rows, 22 columns
-- Date range: 2001-2026
-- Top crime types: Theft, Battery, Criminal Damage, Assault, Motor Vehicle Theft
-- Top districts: 12, 8, 2, 6, 1
+- Source: City of Chicago, Crimes - 2001 to Present
+- 21 columns loaded (the API returns 22; the nested `location` column is dropped)
+- Years 2001-2026, 26 files of 100,000 rows each, about 2.6 million rows loaded
+- **This is a sample, not the full history.** Each year is capped at 100,000 rows by the API `$limit` in the ingestion script, and the busiest years have more records than that.
 
-## dbt Models
+## Warehouse layout
 
-chicago_raw
+| Schema | Contents |
+|--------|----------|
+| `chicago_raw` | `crimes`: untyped landing table, loaded from S3 |
+| `chicago_staging` | `stg_crime_reports`: typed, de-duplicated view |
+| `chicago_marts` | `mart_crimes_by_district`, `mart_crimes_by_type_year`: aggregated views for BI |
 
-└── crimes (source)
+A custom `generate_schema_name` macro makes dbt use the configured schema name as-is instead of prefixing it with the target schema.
 
-chicago_staging
+## Data quality
 
-└── stg_crime_reports (cleaned, cast, deduplicated)
+| Where | Check |
+|-------|-------|
+| Airflow | Row count >= 1,000 |
+| Airflow | Required columns present |
+| dbt | `id`: `not_null`, `unique` |
+| dbt | `primary_type`: `not_null`, `accepted_values` (34 values, including legacy `CRIM SEXUAL ASSAULT` and `RITUALISM` found in older years) |
+| dbt | `crime_date`: `not_null` |
+| dbt | `district`: `not_null` at `warn` severity (32 known null rows in the older data) |
 
-chicago_marts
+## CI
 
-├── mart_crimes_by_district (aggregated by district + year)
+`.github/workflows/dbt_ci.yml` installs dbt, writes a profile from repository secrets (`REDSHIFT_HOST`, `REDSHIFT_USER`, `REDSHIFT_PASSWORD`) and runs `dbt test` against Redshift on every push and pull request to `main`. A failing test fails the workflow run.
 
-└── mart_crimes_by_type_year (aggregated by type + year)
+## Running it yourself
 
+Prerequisites: Docker Desktop, Astro CLI, Python 3.11+, dbt-redshift, an AWS account, Power BI Desktop (optional).
 
-## Data Quality
+1. Clone and configure
+   ```bash
+   git clone https://github.com/ktsuchiya31/chicago-crime-de-pipeline.git
+   cd chicago-crime-de-pipeline
+   cp .env.example .env   # then fill in your values
+   ```
+2. In AWS, create an S3 bucket and a Redshift Serverless workgroup in the same region, plus an IAM role with S3 read access associated with the Redshift namespace.
+3. In the Redshift query editor, run `sql/01_create_schemas_and_raw_table.sql`.
+4. Ingest: start Airflow with `astro dev start`, open the Airflow UI and trigger `ingest_crimes` (it makes 26 sequential API calls and takes a while), or run `python scripts/ingest_crimes.py`.
+5. Load: run `sql/02_copy_from_s3.sql` after replacing `<BUCKET>` and `<ACCOUNT_ID>`.
+6. Transform and test:
+   ```bash
+   cp dbt/chicago_crime/profiles.yml.example ~/.dbt/profiles.yml   # reads credentials from env vars
+   cd dbt/chicago_crime
+   dbt run
+   dbt test
+   ```
+7. Dashboard: create an ODBC DSN for Redshift and load the `chicago_marts` tables in Power BI (`powerbi/Chicago-Crime-Dashboard.pbix`).
 
-- not_null tests on id, crime_date, district, primary_type
-- unique test on id
-- accepted_values test on primary_type (32 crime types)
-- Row count assertion in Airflow (fails if < 1,000 rows)
-- GitHub Actions runs dbt test on every push to main
+## Project structure
 
-## Setup
-
-### Prerequisites
-
-- Docker Desktop
-- Astro CLI
-- Python 3.11+
-- AWS account
-- dbt Core
-
-### Running locally
-
-1. Clone the repo
-
-```bash
-git clone https://github.com/ktsuchiya31/chicago-crime-de-pipeline.git
-cd chicago-crime-de-pipeline
 ```
-
-2. Set up environment variables
-
-```bash
-cp .env.example .env
-```
-
-Fill in your AWS and Redshift credentials in the .env file.
-
-3. Start Airflow
-
-```bash
-astro dev start
-```
-
-4. Run the ingestion DAG from the Airflow UI at localhost:8080
-
-5. Run dbt models
-
-```bash
-cd dbt/chicago_crime
-dbt run
-dbt test
-```
-
-## CI/CD
-
-GitHub Actions automatically runs dbt test on every push to main. 
-The workflow installs dbt, connects to Redshift Serverless, 
-and runs all schema tests. A failing test blocks the merge.
-
-## Project Structure
-
-chicago-crime-de-pipeline/
-
+.
 ├── dags/
-
-│ ├── hello_chicago.py
-
-│ └── ingest_crimes_dag.py
-
+│   ├── ingest_crimes_dag.py        # ingestion + data quality checks
+│   └── hello_chicago.py            # smoke-test DAG
 ├── scripts/
+│   ├── ingest_crimes.py            # API -> S3
+│   ├── download_data.py            # one-off sample download for exploration
+│   └── test_s3.py                  # S3 connectivity check
+├── sql/
+│   ├── 01_create_schemas_and_raw_table.sql
+│   └── 02_copy_from_s3.sql
+├── dbt/chicago_crime/
+│   ├── models/staging/             # sources.yml, schema.yml (tests), stg_crime_reports.sql
+│   ├── models/marts/               # mart_crimes_by_district, mart_crimes_by_type_year
+│   ├── macros/generate_schema_name.sql
+│   └── profiles.yml.example
+├── docs/images/                    # dashboard, lineage graph, dbt catalog
+├── powerbi/Chicago-Crime-Dashboard.pbix
+├── .github/workflows/dbt_ci.yml
+├── .env.example
+├── Dockerfile / requirements.txt   # Astro runtime image and Python dependencies
+└── tests/dags/                     # Astro example DAG tests
+```
 
-│ ├── download_data.py
+## Limitations and next steps
 
-│ ├── ingest_crimes.py
-
-│ └── test_s3.py
-
-├── dbt/
-
-│ └── chicago_crime/
-
-│ ├── models/
-
-│ │ ├── staging/
-
-│ │ │ ├── sources.yml
-
-│ │ │ ├── schema.yml
-
-│ │ │ └── stg_crime_reports.sql
-
-│ │ └── marts/
-
-│ │ ├── schema.yml
-
-│ │ ├── mart_crimes_by_district.sql
-
-│ │ └── mart_crimes_by_type_year.sql
-
-│ └── macros/
-
-│ └── generate_schema_name.sql
-
-├── docs/
-
-│ └── images/
-
-│ ├── Chicago-crime-Lineage-Graph.png
-
-│ └── Chicago-Crime-Dashboard.png
-
-├── powerbi/
-
-│ └── Chicago-Crime-Dashboard.pbix
-
-├── .github/
-
-│ └── workflows/
-
-│ └── dbt_ci.yml
-
-├── .env
-
-├── .gitignore
-
-└── README.md
+- **Load and transform are not orchestrated.** The `COPY` and `dbt run` are manual; next step is adding them to the DAG so one run goes end to end.
+- **Full reload every run.** The DAG re-pulls all 26 years each time and the year range (`range(2001, 2027)`) is hardcoded. An incremental load keyed on `updated_on` would fit better with a daily schedule.
+- **Sampled data.** 100,000 rows per year is a cap, not the complete dataset.
+- **Network shortcut.** Redshift is publicly reachable so GitHub-hosted runners can connect. A production setup would use private networking with a self-hosted runner or VPN.
+- **No failure alerting.** Failed runs show up in the Airflow UI only; email or Slack callbacks are not configured.
+- **Power BI is desktop-only.** The dashboard needs a local ODBC connection, so a hosted dashboard (for example Streamlit) would be easier for others to view.
