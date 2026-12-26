@@ -6,5 +6,4 @@
     {% for schema_name in ['ci_chicago_staging', 'ci_chicago_marts'] %}
         {% do run_query('drop schema if exists ' ~ schema_name ~ ' cascade') %}
     {% endfor %}
-    {% do adapter.commit() %}
 {% endmacro %}
