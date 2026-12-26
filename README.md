@@ -24,6 +24,8 @@ Ingestion and its data quality checks are orchestrated by Airflow. The Redshift 
 
 ![Power BI Dashboard](docs/images/Chicago-Crime-Dashboard.png)
 
+*Each year is capped at 100K rows by the API pull, so year-over-year trends reflect this sample, not actual Chicago crime levels.*
+
 ## dbt lineage and docs
 
 ![dbt Lineage Graph](docs/images/Chicago-crime-Lineage-Graph.png)
