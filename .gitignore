@@ -1,7 +1,22 @@
+# secrets
 .env
+
+# python
 __pycache__/
 *.pyc
 .venv/
 *.egg-info/
 dist/
+
+# os
 .DS_Store
+
+# notebooks and local data (the 36 MB sample CSV does not belong in git)
+.ipynb_checkpoints/
+include/*.csv
+
+# generated logs / dbt build output
+*.log
+logs/
+target/
+dbt_packages/
